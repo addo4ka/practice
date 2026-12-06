@@ -1,34 +1,94 @@
 import sys
 import sqlite3
+import random
+from datetime import datetime
 from PyQt6.QtWidgets import QApplication, QMainWindow, QTableWidgetItem
+from PyQt6.QtCore import QTimer
 from window import Ui_MainWindow
+
 
 class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
         self.ui = Ui_MainWindow()
         self.ui.setupUi(self)
+        self.resize(1200, 750)
+
+        for table in (self.ui.tableEvents, self.ui.tableMeasurements):
+            table.horizontalHeader().setVisible(True)
+            table.resizeColumnsToContents()
+
+        self.timer = QTimer()
+        self.timer.timeout.connect(self.simulate_sensor_data)
+        self.timer.start(1000)
+
+        self.phase = 0
+
+    def simulate_sensor_data(self):
+        conn = sqlite3.connect('railway.db')
+        cursor = conn.cursor()
+
+        threshold = cursor.execute("SELECT threshold FROM settings WHERE id=1").fetchone()[0]
+
+        self.phase = (self.phase + 1) % 4
+        messages = ["Переезд свободен", "Поезд приближается", "Поезд между датчиками", "Поезд проходит второй датчик"]
+
+        if self.phase == 1:
+            sensor1 = random.randint(2, threshold)
+        else:
+            sensor1 = random.randint(threshold + 1, 400)
+
+        if self.phase == 3:
+            sensor2 = random.randint(2, threshold)
+        else:
+            sensor2 = random.randint(threshold + 1, 400)
+
+        occupied = 1 if self.phase != 0 else 0
+        angle = 90 if occupied else 0
+        alarm = occupied
+        time_now = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
+
+        cursor.execute('''
+            INSERT INTO measurements (created_at, sensor1, sensor2, occupied, angle, alarm)
+            VALUES (?, ?, ?, ?, ?, ?)
+        ''', (time_now, sensor1, sensor2, occupied, angle, alarm))
+
+        measurement_id = cursor.lastrowid
+
+        cursor.execute('''
+            INSERT INTO events (measurement_id, message)
+            VALUES (?, ?)
+        ''', (measurement_id, messages[self.phase]))
+
+        conn.commit()
+        conn.close()
 
         self.load_events_from_db()
         self.load_measurements_from_db()
-        self.resize(1200, 750)
 
-        for table in (
-                self.ui.tableEvents,
-                self.ui.tableMeasurements
-        ):
-            table.horizontalHeader().setVisible(True)
-            table.resizeColumnsToContents()
+        self.ui.labelSensor1Value.setText(f"{sensor1} см")
+        self.ui.labelSensor2Value.setText(f"{sensor2} см")
+        self.ui.labelBarrierAngle.setText(f"{angle}°")
+
+        if occupied:
+            self.ui.labelBarrierState.setText("Закрыт")
+            self.ui.labelBarrierState.setStyleSheet("color: #f38ba8; font-weight:600;")
+            self.ui.labelSensor1State.setText("Занято")
+            self.ui.labelSensor2State.setText("Занято")
+        else:
+            self.ui.labelBarrierState.setText("Открыт")
+            self.ui.labelBarrierState.setStyleSheet("color: #4ade80; font-weight:600;")
+            self.ui.labelSensor1State.setText("Свободно")
+            self.ui.labelSensor2State.setText("Свободно")
 
     def load_events_from_db(self):
         conn = sqlite3.connect('railway.db')
         cursor = conn.cursor()
-
         cursor.execute('''
-            SELECT m.created_at, e.message 
+            SELECT m.created_at, e.message
             FROM measurements m
             JOIN events e ON m.id = e.measurement_id
-            ORDER BY m.id DESC
+            ORDER BY m.id DESC LIMIT 15
         ''')
         rows = cursor.fetchall()
         conn.close()
@@ -41,11 +101,8 @@ class MainWindow(QMainWindow):
     def load_measurements_from_db(self):
         conn = sqlite3.connect('railway.db')
         cursor = conn.cursor()
-
         cursor.execute('''
-            SELECT created_at, sensor1, sensor2, angle 
-            FROM measurements 
-            ORDER BY id DESC
+            SELECT created_at, sensor1, sensor2, angle FROM measurements ORDER BY id DESC LIMIT 15
         ''')
         rows = cursor.fetchall()
         conn.close()
@@ -56,6 +113,7 @@ class MainWindow(QMainWindow):
             self.ui.tableMeasurements.setItem(row_idx, 1, QTableWidgetItem(str(row_data[1])))
             self.ui.tableMeasurements.setItem(row_idx, 2, QTableWidgetItem(str(row_data[2])))
             self.ui.tableMeasurements.setItem(row_idx, 3, QTableWidgetItem(str(row_data[3])))
+
 
 if __name__ == "__main__":
     app = QApplication(sys.argv)
